@@ -21,6 +21,8 @@ import { NewPhotoDefaultsSettings } from '../windows/NewPhotoDefaultsSettings';
 import { DEFAULT_RECIPES, decodeRecipes, recipeSummary, type ExportRecipe } from '../export/recipes';
 import { scheduler } from '../scheduler';
 import type { BudgetReadingWire } from '../scheduler/types';
+import { clearDisplayCache, displayCacheStatus, type DisplayCacheStatus } from '../state/displayCache';
+import { formatBytes } from '../windows/SettingsPages';
 
 type Pane = 'general' | 'recipes' | 'library' | 'rendering' | 'engine' | 'diagnostics';
 const PANES: { id: Pane; label: () => string; glyph: GlyphName }[] = [
@@ -130,6 +132,28 @@ function Recipes() {
   </>;
 }
 
+function DisplayCache() {
+  const [cache, setCache] = useState<DisplayCacheStatus | null>(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void displayCacheStatus().then((value) => { if (active) setCache(value); }).catch((e) => { if (active) setError(String(e)); });
+    return () => { active = false; };
+  }, []);
+  return <Group title={tz('DISPLAY CACHE', '显示缓存')}>
+    <Row label={tz('Usage', '占用')} value={cache ? `${formatBytes(cache.bytes)} / ${formatBytes(cache.cap_bytes)}` : '—'} />
+    <Row label={tz('Folder', '目录')} value={cache?.path ?? '—'} compact />
+    <Row label={tz('Previews are automatically removed when the limit is reached', '达到上限后自动清理较旧的预览')}>
+      <button className="v2-button" disabled={busy || !cache || !!cache.error} onClick={() => {
+        setBusy(true); setError('');
+        void clearDisplayCache().then(displayCacheStatus).then(setCache).catch((e) => setError(String(e))).finally(() => setBusy(false));
+      }}>{tz('Clear previews', '清空预览缓存')}</button>
+    </Row>
+    {(cache?.error || error) && <Row label={tz('Cache unavailable; check folder permissions', '缓存不可用，请检查安装目录权限')} value={cache?.error ?? error} compact />}
+  </Group>;
+}
+
 function Engine() {
   const hello = useSession((s) => s.hello);
   const display = useSession((s) => s.displaySpace);
@@ -154,6 +178,7 @@ function Engine() {
       {gated.map((g) => <Row compact key={g.name()} label={g.name()} value={<code>{g.flag}</code>} />)}
     </Group>}
     {gated.length > 0 && <p className="v2-set-note" data-testid="gated-note">{tz('Each appears in its place when the engine has it.', '引擎支持后，每一项都会出现在它的位置上。')}{unsupported.includes('contrast_mask') ? tz(' (contrast_mask has no control on any computer yet.)', '（contrast_mask 在任何电脑上都还没有控件。）') : ''}</p>}
+    <DisplayCache />
     <Group title={tz('SCHEDULER', '调度器')}>
       <Row label={tz('Running', '运行中')} value={budget ? String(budget.running) : '—'} />
       <Row label={tz('Waiting', '等待中')} value={budget ? String(budget.waiting) : '—'} />

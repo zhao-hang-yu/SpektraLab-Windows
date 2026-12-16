@@ -9,9 +9,9 @@
 //    32-bit (PE32, i386) program whatever it installs, so that is what `file`
 //    must say of it; what it installs is checked below;
 //  - the members the app needs: the app (spektralab.exe), the engine host
-//    (spektralab-host.exe), WebView2Loader.dll, the host's resources under
-//    host/engine/ (the constants, the film and paper profiles, the .spv
-//    kernels), the licences, the uninstaller;
+//    (spektralab-host.exe), WebView2Loader.dll when dynamically linked, the host's
+//    resources under host/engine/ (constants, film and paper profiles, .spv
+//    kernels) and licences; NSIS generates the uninstaller at install time;
 //  - the app, the host and the library helper (spklib-host.exe), extracted to a
 //    scratch folder, are PE32+ x86-64; the helper is byte for byte the vendored
 //    one (vendor/spklib/windows-x64/spklib-host.exe.sha256); the host carries the
@@ -49,7 +49,7 @@ const version = JSON.parse(readFileSync(join(desktop, 'package.json'), 'utf8')).
 if (!basename(exe).includes(`_${version}_`)) fail(`the installer's name ${basename(exe)} does not carry version ${version}`);
 
 const kind = run('file', ['-b', exe]).trim();
-if (!/^PE32 executable \(GUI\) Intel 80386.*Nullsoft Installer self-extracting archive/.test(kind)) fail(`file says "${kind}", not an NSIS installer`);
+if (!/^PE32 executable .*\(GUI\).*Intel (?:80386|i386).*Nullsoft Installer self-extracting archive/.test(kind)) fail(`file says "${kind}", not an NSIS installer`);
 
 const listing = run('7zz', ['l', '-slt', exe]);
 if (!/^Type = Nsis$/m.test(listing)) fail('7zz does not read it as an NSIS archive');
@@ -58,7 +58,7 @@ const has = (p) => members.includes(p);
 const count = (re) => members.filter((m) => re.test(m)).length;
 
 const required = [
-  'spektralab.exe', 'spektralab-host.exe', 'spklib-host.exe', 'WebView2Loader.dll', 'uninstall.exe',
+  'spektralab.exe', 'spektralab-host.exe', 'spklib-host.exe',
   'host/licenses/LibRaw-LGPL-2.1.txt', 'host/licenses/LibRaw-COPYRIGHT.txt', 'host/licenses/LibRaw-SOURCE.txt',
   'host/licenses/spklib-LICENSE.txt', 'host/licenses/spklib-VERSION.txt',
   'host/engine/spektrafilm_constants.bin', 'host/engine/print_luts.json', 'host/engine/io/sRGB.icc',
@@ -81,7 +81,7 @@ try {
     const p = join(scratch, name);
     if (!existsSync(p)) { fail(`could not extract ${name}`); continue; }
     const k = run('file', ['-b', p]).trim();
-    if (!k.startsWith(`PE32+ executable (${gui ? 'GUI' : 'console'}) x86-64`)) fail(`${name}: file says "${k}", not a PE32+ x86-64 ${gui ? 'GUI' : 'console'} program`);
+    if (!new RegExp(`^PE32\\+ executable .*\\(${gui ? 'GUI' : 'console'}\\).*x86-64`).test(k)) fail(`${name}: file says "${k}", not a PE32+ x86-64 ${gui ? 'GUI' : 'console'} program`);
   }
   // The helper is the vendored build, byte for byte.
   const helper = join(scratch, 'spklib-host.exe');
@@ -107,7 +107,13 @@ try {
     const bytes = readFileSync(app);
     const text = bytes.toString('utf16le') + '\n' + bytes.subarray(1).toString('utf16le');
     const field = (key) => new RegExp(`${key}\\u0000+([^\\u0000]+)`).exec(text)?.[1];
-    const product = field('ProductName'), productVersion = field('ProductVersion');
+    const product = process.platform === 'win32'
+      ? execFileSync('powershell.exe', ['-NoProfile', '-Command', '(Get-Item -LiteralPath $env:SPEKTRALAB_CHECK_EXE).VersionInfo.ProductName'], { encoding: 'utf8', env: { ...process.env, SPEKTRALAB_CHECK_EXE: app } }).trim()
+      : field('ProductName');
+    const productVersion = process.platform === 'win32'
+      ? execFileSync('powershell.exe', ['-NoProfile', '-Command', '(Get-Item -LiteralPath $env:SPEKTRALAB_CHECK_EXE).VersionInfo.ProductVersion'], { encoding: 'utf8', env: { ...process.env, SPEKTRALAB_CHECK_EXE: app } }).trim()
+      : field('ProductVersion');
+    if (bytes.includes(Buffer.from('WebView2Loader.dll')) && !has('WebView2Loader.dll')) fail('missing dynamically linked WebView2Loader.dll');
     if (product !== 'SpektraLab') fail(`spektralab.exe's ProductName is ${JSON.stringify(product)}, not "SpektraLab"`);
     if (productVersion !== version) fail(`spektralab.exe's ProductVersion is ${JSON.stringify(productVersion)}, not package.json's ${version}`);
     else console.log(`version resource: ${product} ${productVersion}`);

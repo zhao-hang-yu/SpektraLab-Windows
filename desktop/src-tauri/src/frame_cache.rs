@@ -12,8 +12,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_IMAGE: usize = 64 * 1024 * 1024;
 const MAX_HEADER: usize = 1024 * 1024;
+#[cfg(not(windows))]
 const DEFAULT_CAP: u64 = 16 * 1024 * 1024 * 1024;
+#[cfg(windows)]
+const DEFAULT_CAP: u64 = 2 * 1024 * 1024 * 1024;
+#[cfg(not(windows))]
 const MAX_CAP: u64 = 64 * 1024 * 1024 * 1024;
+#[cfg(windows)]
+const MAX_CAP: u64 = DEFAULT_CAP;
 const CUSTOM_SUBDIR: &str = "SpektraLab-Frames-v1";
 static SERIAL: AtomicU64 = AtomicU64::new(0);
 
@@ -28,6 +34,8 @@ pub struct FrameCache {
     preferences_path: PathBuf,
     // Hold this across disk I/O so a switch never races with a cache write.
     preferences: Mutex<Preferences>,
+    #[cfg(windows)]
+    fixed_directory: bool,
 }
 
 struct CacheDirectory {
@@ -55,7 +63,26 @@ impl FrameCache {
                     .filter(|cap| *cap <= MAX_CAP)
                     .unwrap_or(DEFAULT_CAP),
             });
-        Self { default_dir, preferences_path, preferences: Mutex::new(preferences) }
+        Self { default_dir, preferences_path, preferences: Mutex::new(preferences), #[cfg(windows)] fixed_directory: false }
+    }
+
+    #[cfg(windows)]
+    pub fn for_windows(install_dir: PathBuf, preferences_path: PathBuf, legacy_dir: PathBuf) -> Self {
+        let mut cache = Self::new(install_dir.join("Frames-v1"), preferences_path);
+        cache.fixed_directory = true;
+        if let Ok(mut preferences) = cache.preferences.lock() {
+            preferences.folder = None;
+            preferences.cap_bytes = preferences.cap_bytes.min(MAX_CAP);
+            if let Err(error) = cache.directory(&preferences).trim(preferences.cap_bytes) {
+                log::warn!("Display cache unavailable in installation directory: {error}");
+            }
+        }
+        if legacy_dir != cache.default_dir && legacy_dir.exists() {
+            if let Err(error) = (CacheDirectory { dir: legacy_dir, custom: false }).trim(0) {
+                log::warn!("Could not clear old display cache: {error}");
+            }
+        }
+        cache
     }
 
     fn directory(&self, preferences: &Preferences) -> CacheDirectory {
@@ -73,6 +100,8 @@ impl FrameCache {
     }
 
     pub fn set_directory(&self, folder: Option<PathBuf>) -> Result<(), String> {
+        #[cfg(windows)]
+        if self.fixed_directory && folder.is_some() { return Err("On Windows the display cache is kept in the installation directory".into()); }
         let mut preferences = self.preferences.lock().map_err(|e| e.to_string())?;
         if folder.as_ref().is_some_and(|path| !path.is_absolute()) {
             return Err("Choose an absolute cache folder".into());
@@ -106,7 +135,7 @@ impl FrameCache {
     }
 
     pub fn configure(&self, cap_bytes: u64) -> Result<(), String> {
-        if cap_bytes > MAX_CAP { return Err("Cache limit must be between 0 and 64 GiB".into()); }
+        if cap_bytes > MAX_CAP { return Err(format!("Cache limit must be between 0 and {} GiB", MAX_CAP / (1024 * 1024 * 1024))); }
         let mut preferences = self.preferences.lock().map_err(|e| e.to_string())?;
         let next = Preferences { cap_bytes, ..preferences.clone() };
         self.directory(&next).trim(cap_bytes)?;
@@ -299,6 +328,32 @@ pub fn engine_fingerprint(program:&Path,resources:&Path)->Result<String,String>{
         assert_eq!(fs::read(dir.join("unrelated.txt")).unwrap(),b"keep");
         cache.configure(0).unwrap();assert!(!cache.store(&a,&metadata,&[1;32]).unwrap());
         assert!(cache.load("../escape").is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_cache_uses_install_directory_and_clears_only_old_previews() {
+        let root = std::env::temp_dir().join(format!("spk-cache-windows-{}-{}", std::process::id(), SERIAL.fetch_add(1, Ordering::Relaxed)));
+        let install = root.join("install");
+        let legacy = root.join("old");
+        let custom = root.join("custom");
+        let preferences = root.join("settings.json");
+        fs::create_dir_all(&install).unwrap();
+        fs::create_dir_all(&legacy).unwrap();
+        fs::create_dir_all(&custom).unwrap();
+        let key = digest(b"old frame");
+        fs::write(legacy.join(format!("{key}.spfc")), b"old preview").unwrap();
+        fs::write(legacy.join("original.raw"), b"keep").unwrap();
+        fs::write(&preferences, serde_json::to_vec(&json!({"folder": custom, "cap_bytes": 16_u64 * 1024 * 1024 * 1024})).unwrap()).unwrap();
+        let cache = FrameCache::for_windows(install.clone(), preferences, legacy.clone());
+        let status = cache.status().unwrap();
+        assert_eq!(status["path"], json!(install.join("Frames-v1")));
+        assert_eq!(status["cap_bytes"], DEFAULT_CAP);
+        assert!(!legacy.join(format!("{key}.spfc")).exists());
+        assert_eq!(fs::read(legacy.join("original.raw")).unwrap(), b"keep");
+        assert!(cache.configure(MAX_CAP + 1).is_err());
+        assert!(cache.set_directory(Some(custom)).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 

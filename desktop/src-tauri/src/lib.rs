@@ -482,14 +482,22 @@ pub fn run() {
                 scheduler::SchedulerPaths { logs, data: app.path().app_data_dir()? },
                 move |snapshot| { let _ = emitter.emit(scheduler::JOB_EVENT, snapshot); },
             ));
+            #[cfg(windows)]
+            let frames = frame_cache::FrameCache::for_windows(
+                std::env::current_exe()?.parent().ok_or("Executable has no parent directory")?.to_path_buf(),
+                app.path().app_data_dir()?.join("display-cache.json"),
+                app.path().app_cache_dir()?.join("Frames-v1"),
+            );
+            #[cfg(not(windows))]
+            let frames = frame_cache::FrameCache::new(
+                app.path().app_cache_dir()?.join("Frames-v1"),
+                app.path().app_data_dir()?.join("display-cache.json"),
+            );
             app.manage(AppState {
                 host: Arc::clone(&host),
                 sidecars: files::SidecarStore { dir: sidecar_dir },
                 launch_paths: Mutex::new(file_args(&argv)),
-                frames: Arc::new(frame_cache::FrameCache::new(
-                    app.path().app_cache_dir()?.join("Frames-v1"),
-                    app.path().app_data_dir()?.join("display-cache.json"),
-                )),
+                frames: Arc::new(frames),
                 cache_fingerprint: Arc::new(Mutex::new(None)),
                 workspace,
             });
